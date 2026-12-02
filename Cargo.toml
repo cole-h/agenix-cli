@@ -3,11 +3,12 @@ name = "agenix"
 version = "0.1.2"
 authors = ["Cole Helbling <cole.e.helbling@outlook.com>"]
 edition = "2018"
+rust-version = "1.89"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/cole-h/agenix-cli"
 
 [dependencies]
-age = { version = "0.6.0", default-features = false, features = [ "cli-common", "ssh", "armor" ] }
+age = { version = "0.13.0", default-features = false, features = [ "cli-common", "ssh", "armor", "legacy" ] }
 clap = { version = "4.5.23", default-features = false, features = [ "std", "cargo", "derive", "help" ] }
 color-eyre = { version = "0.5.10", default-features = false, features = [ "track-caller" ] }
 env_logger = { version = "0.8.2", default-features = false, features = [ "termcolor", "atty" ] }
