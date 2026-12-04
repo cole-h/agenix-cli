@@ -43,6 +43,8 @@ struct Agenix {
     /// The identity or identities to use for decryption. May be specified
     /// multiple times.
     ///
+    /// Supports post-quantum and legacy age identity files, as well as SSH keys.
+    ///
     /// If unspecified, falls back to `~/.ssh/id_rsa` and `~/.ssh/id_ed25519`,
     /// whichever (if any) exists.
     #[clap(short, long, number_of_values = 1, action = clap::ArgAction::Append)]
@@ -135,7 +137,7 @@ struct PathSpec {
     glob: String,
     /// A list of identities with access to the files matched by the associated
     /// glob. Can either be a name from the identities table, or a bare key
-    /// (e.g. `age...` or `ssh-ed25519 ...` or `ssh-rsa ...`).
+    /// (e.g. `age1pq1...`, `age1...`, `ssh-ed25519 ...`, or `ssh-rsa ...`).
     #[serde(default)]
     identities: Vec<String>,
     /// A list of groups with access to the files matched by the associated
@@ -453,6 +455,9 @@ fn try_encrypt_target_with_recipients(
     contents: Vec<u8>,
     binary: bool,
 ) -> Result<()> {
+    let encryptor = Encryptor::with_recipients(recipients.iter().map(|r| r.as_ref()))
+        .wrap_err("Failed to prepare age recipients")?;
+
     self::create_dirs_to_file(target)
         .wrap_err_with(|| format!("Failed to create directories to '{}'", &target.display()))?;
 
@@ -469,7 +474,6 @@ fn try_encrypt_target_with_recipients(
         false => Format::AsciiArmor,
     };
 
-    let encryptor = Encryptor::with_recipients(recipients);
     let mut output = encryptor
         .wrap_output(
             ArmoredWriter::wrap_output(target, format)
@@ -541,25 +545,23 @@ fn try_decrypt_target_with_identities(
                 );
             }
             Err(_) if encrypt_in_place => contents,
-            Ok(decryptor) => match decryptor {
-                Decryptor::Recipients(d) => {
-                    let mut decrypted = Vec::new();
-                    let ids = self::get_identities(identities.to_vec())
-                        .wrap_err("Failed to get usable identity or identities")?;
-                    let mut reader = d
-                        .decrypt(ids.iter().map(|i| i.as_ref() as &dyn age::Identity))
-                        .wrap_err("Failed to decrypt contents")?;
+            Ok(decryptor) if decryptor.is_scrypt() => {
+                bail!("Age password-encrypted files are not supported");
+            }
+            Ok(decryptor) => {
+                let mut decrypted = Vec::new();
+                let ids = self::get_identities(identities.to_vec())
+                    .wrap_err("Failed to get usable identity or identities")?;
+                let mut reader = decryptor
+                    .decrypt(ids.iter().map(|i| i.as_ref() as &dyn age::Identity))
+                    .wrap_err("Failed to decrypt contents")?;
 
-                    reader
-                        .read_to_end(&mut decrypted)
-                        .wrap_err("Failed to read decrypted contents")?;
+                reader
+                    .read_to_end(&mut decrypted)
+                    .wrap_err("Failed to read decrypted contents")?;
 
-                    decrypted
-                }
-                Decryptor::Passphrase(_) => {
-                    bail!("Age password-encrypted files are not supported");
-                }
-            },
+                decrypted
+            }
             Err(e) => Err(e)
                 .wrap_err_with(|| format!("Failed to parse header of '{}'", &target.display()))?,
         };
@@ -576,8 +578,12 @@ fn try_decrypt_target_with_identities(
 }
 
 /// Tries parsing the given key into a Recipient. Returns None if parsing fails
+#[expect(deprecated, reason = "Legacy age and SSH recipients remain supported.")]
 fn try_parse_key_to_recipient(key: &str) -> Option<Box<dyn age::Recipient>> {
-    if let Ok(pk) = key.parse::<age::x25519::Recipient>().map(Box::new) {
+    if let Ok(pk) = key.parse::<age::pq::Recipient>().map(Box::new) {
+        trace!("got valid post-quantum age identity '{}'", &key);
+        Some(pk)
+    } else if let Ok(pk) = key.parse::<age::x25519::Recipient>().map(Box::new) {
         trace!("got valid age identity '{}'", &key);
         Some(pk)
     } else if let Ok(pk) = key.parse::<age::ssh::Recipient>().map(Box::new) {
@@ -677,9 +683,10 @@ fn get_identities(mut identities: Vec<String>) -> Result<Vec<Box<dyn age::Identi
         debug!("using {:?} as identity file(s)", &identities);
         return age::cli_common::read_identities(
             identities,
-            |s| eyre!(s),
-            |s, e| eyre!("{}: {:?}", s, e),
-        );
+            None,
+            &mut age::cli_common::StdinGuard::new(false),
+        )
+        .map_err(Into::into);
     }
 
     Err(eyre!("No usable identity or identities"))
